@@ -266,6 +266,8 @@ void main() {
         expect(confirmations, isEmpty);
         expect(client.signedTransactions, isEmpty);
         expect(service.committedTransactions, isEmpty);
+        expect(bloc.state.isFeeTooHigh, isTrue);
+        expect(errors, [S.current.open_crypto_pay_fee_too_high]);
       });
     });
   }
@@ -289,6 +291,24 @@ void main() {
     expect(confirmations, isEmpty);
     expect(client.signedTransactions, isEmpty);
     expect(service.committedTransactions, isEmpty);
+  });
+
+  test('fee too high in the preview: Pay checks the current node price again',
+      () async {
+    final payeeMin = _gwei * BigInt.from(3); // 3x the node price
+    buildBloc(payeeMin);
+    await _settle();
+    expect(bloc.state.isFeeTooHigh, isTrue);
+
+    // The node price rises, so the payee minimum is now within the bound.
+    client.gasPrice = _gwei * BigInt.two;
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(bloc.state.isFeeTooHigh, isFalse);
+    expect(confirmations.single.fee.gasPrice, payeeMin);
+    expect(client.signedTransactions.single.gasPrice?.getInWei, payeeMin);
+    expect(errors, isEmpty);
   });
 
   test('nothing is signed or sent before the confirmation', () async {

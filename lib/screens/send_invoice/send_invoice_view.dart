@@ -92,7 +92,6 @@ class SendInvoiceView extends StatelessWidget {
                     bloc: context.read<SendInvoiceBloc>().expiryCubit,
                     builder: (context, state) {
                       final isActive = sendState.status == SendStatus.initial &&
-                          !sendState.isFeeTooHigh &&
                           !state.isExpired;
 
                       return Column(

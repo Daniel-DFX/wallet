@@ -115,7 +115,9 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
 
   Future<void> _onSubmitted(
       SendSubmitted event, Emitter<SendInvoiceState> emit) async {
-    if (state.status != SendStatus.initial || state.isFeeTooHigh) return;
+    // A fee flagged as too high by the preview is checked again here against
+    // the current node price.
+    if (state.status != SendStatus.initial) return;
     // A fee preview still running must not replace the fee of this payment.
     _feePreviewId++;
 
@@ -144,7 +146,7 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
       );
       final fee =
           OpenCryptoPayNetworkFee(gasPrice: gasPrice, gasLimit: gasLimit);
-      emit(state.copyWith(fee: fee));
+      emit(state.copyWith(fee: fee, isFeeTooHigh: false));
 
       final nativeBalance = await client.getBalance(credentials.address);
       if (nativeBalance.getInWei < fee.total) {
