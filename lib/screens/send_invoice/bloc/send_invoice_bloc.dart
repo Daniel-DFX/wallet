@@ -143,6 +143,11 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
         return;
       }
 
+      if (_isInvoiceExpired) {
+        emit(state.copyWith(status: SendStatus.initial));
+        return;
+      }
+
       final confirmed = await _confirmPayment(OpenCryptoPayConfirmation(
         receiverName: state.invoice.receiverName,
         receiverAddress: uri.address,
@@ -150,7 +155,8 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
         asset: asset,
         fee: fee,
       ));
-      if (!confirmed) {
+      // The invoice may have expired while the confirmation was open.
+      if (!confirmed || _isInvoiceExpired) {
         emit(state.copyWith(status: SendStatus.initial));
         return;
       }
@@ -196,6 +202,9 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
 
   CredentialsWithKnownAddress get _credentials =>
       _appStore.wallet.currentAccount.primaryAddress;
+
+  bool get _isInvoiceExpired =>
+      !DateTime.now().isBefore(expiryCubit.expiryDate);
 
   /// The gas price to sign: the payee's minimum, bounded by the node's price.
   Future<BigInt> _resolveGasPrice(

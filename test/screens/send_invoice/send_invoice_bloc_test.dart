@@ -293,6 +293,36 @@ void main() {
     expect(service.committedTransactions, hasLength(1));
   });
 
+  test('invoice expired during the confirmation: nothing is signed or sent',
+      () async {
+    buildBloc(_gwei, onConfirm: (_) {
+      bloc.expiryCubit.expiryDate =
+          DateTime.now().subtract(const Duration(seconds: 1));
+    });
+    await _settle();
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(confirmations, hasLength(1));
+    expect(client.signedTransactions, isEmpty);
+    expect(service.committedTransactions, isEmpty);
+    expect(bloc.state.status, SendStatus.initial);
+  });
+
+  test('invoice expired before the confirmation: no confirmation is shown',
+      () async {
+    buildBloc(_gwei);
+    await _settle();
+    bloc.expiryCubit.expiryDate =
+        DateTime.now().subtract(const Duration(seconds: 1));
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(confirmations, isEmpty);
+    expect(client.signedTransactions, isEmpty);
+    expect(service.committedTransactions, isEmpty);
+  });
+
   test('declined confirmation: nothing is signed or sent', () async {
     confirmAnswer = false;
     buildBloc(_gwei);
