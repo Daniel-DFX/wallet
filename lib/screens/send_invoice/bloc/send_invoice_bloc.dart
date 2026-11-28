@@ -69,11 +69,18 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
   final BalanceService _balanceService;
   final ConfirmOpenCryptoPayPayment _confirmPayment;
   final ShowSendInvoiceError _showError;
+  int _feePreviewId = 0;
 
   Future<void> _onChainChanged(
       ChainChanged event, Emitter<SendInvoiceState> emit) async {
+    // The chain stays fixed while a payment is being confirmed or sent.
+    if (state.status != SendStatus.initial) return;
+
     final asset = _getAsset(event.blockchain);
     emit(state.copyWith(asset: asset, clearFee: true, isFeeTooHigh: false));
+    final previewId = ++_feePreviewId;
+    bool isCurrentPreview() =>
+        previewId == _feePreviewId && state.status == SendStatus.initial;
 
     // Preview of the network fee before the payee's receiving address is
     // known. The fee that is signed is computed again on submit and shown in
@@ -89,12 +96,12 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
         contractAddress: asset.address,
         chainId: asset.chainId,
       );
-      if (state.asset.id != asset.id) return;
+      if (!isCurrentPreview()) return;
       emit(state.copyWith(
           fee:
               OpenCryptoPayNetworkFee(gasPrice: gasPrice, gasLimit: gasLimit)));
     } on OpenCryptoPayFeeTooHighException catch (_) {
-      if (state.asset.id != asset.id) return;
+      if (!isCurrentPreview()) return;
       emit(state.copyWith(isFeeTooHigh: true));
     } catch (e) {
       developer.log('Error during fee estimation',
@@ -109,6 +116,8 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
   Future<void> _onSubmitted(
       SendSubmitted event, Emitter<SendInvoiceState> emit) async {
     if (state.status != SendStatus.initial || state.isFeeTooHigh) return;
+    // A fee preview still running must not replace the fee of this payment.
+    _feePreviewId++;
 
     final asset = state.asset;
     final blockchain = state.blockchain;

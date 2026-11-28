@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:deuro_wallet/generated/i18n.dart';
@@ -32,6 +33,10 @@ class FakeNodeClient implements Web3Client {
   BigInt nativeBalance;
   bool failEstimate = false;
 
+  /// When set, the next estimate waits for it and returns [previewEstimate].
+  Completer<void>? estimateGate;
+  BigInt previewEstimate = BigInt.from(21000);
+
   final signedTransactions = <Transaction>[];
   final signedChainIds = <int?>[];
 
@@ -51,6 +56,12 @@ class FakeNodeClient implements Web3Client {
     @Deprecated('') BlockNum? atBlock,
   }) async {
     if (failEstimate) throw StateError('execution reverted');
+    final gate = estimateGate;
+    if (gate != null) {
+      estimateGate = null;
+      await gate.future;
+      return previewEstimate;
+    }
     return gasEstimate;
   }
 
@@ -365,6 +376,35 @@ void main() {
 
     expect(client.signedTransactions, hasLength(1));
     expect(service.committedTransactions, hasLength(1));
+  });
+
+  test('a fee preview finishing during a payment does not replace its fee',
+      () async {
+    final gate = Completer<void>();
+    client.estimateGate = gate;
+    confirmAnswer = false;
+    buildBloc(_gwei, onConfirm: (_) => gate.complete());
+    await _settle();
+    expect(bloc.state.fee, isNull); // preview still waiting
+
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(confirmations, hasLength(1));
+    expect(confirmations.single.fee.gasLimit, client.gasEstimate);
+    expect(bloc.state.fee, confirmations.single.fee);
+    expect(bloc.state.status, SendStatus.initial);
+  });
+
+  test('chain changes are ignored while a payment is in progress', () async {
+    buildBloc(_gwei, onConfirm: (_) => bloc.add(ChainChanged(Blockchain.base)));
+    await _settle();
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(bloc.state.blockchain, Blockchain.ethereum);
+    expect(bloc.state.fee, confirmations.single.fee);
+    expect(client.signedChainIds.single, Blockchain.ethereum.chainId);
   });
 
   test('declined confirmation: nothing is signed or sent', () async {
