@@ -4,59 +4,102 @@ import 'dart:developer' as developer;
 import 'package:deuro_wallet/generated/i18n.dart';
 import 'package:deuro_wallet/models/asset.dart';
 import 'package:deuro_wallet/models/blockchain.dart';
+import 'package:deuro_wallet/navigator_key.dart';
+import 'package:deuro_wallet/packages/open_crypto_pay/exceptions.dart';
 import 'package:deuro_wallet/packages/open_crypto_pay/models.dart';
+import 'package:deuro_wallet/packages/open_crypto_pay/open_crypto_pay_fee.dart';
 import 'package:deuro_wallet/packages/open_crypto_pay/open_crypto_pay_service.dart';
 import 'package:deuro_wallet/packages/service/app_store.dart';
 import 'package:deuro_wallet/packages/service/balance_service.dart';
 import 'package:deuro_wallet/packages/utils/default_assets.dart';
+import 'package:deuro_wallet/packages/utils/format_fixed.dart';
 import 'package:deuro_wallet/packages/utils/parse_fixed.dart';
 import 'package:deuro_wallet/packages/wallet/create_transaction.dart';
-import 'package:deuro_wallet/router.dart';
-import 'package:deuro_wallet/screens/send/bloc/gas_fee_cubit.dart';
 import 'package:deuro_wallet/screens/send_invoice/bloc/expiry_cubit.dart';
 import 'package:deuro_wallet/screens/transaction_sent/transaction_sent_page.dart';
+import 'package:deuro_wallet/widgets/confirm_bottom_sheet.dart';
 import 'package:deuro_wallet/widgets/error_bottom_sheet.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
+import 'package:web3dart/web3dart.dart'
+    show CredentialsWithKnownAddress, Web3Client;
 
 part 'send_invoice_event.dart';
 part 'send_invoice_state.dart';
 
+/// Asks the user to confirm a payment; resolves to `true` only on confirmation.
+typedef ConfirmOpenCryptoPayPayment = Future<bool> Function(
+    OpenCryptoPayConfirmation confirmation);
+
+typedef ShowSendInvoiceError = Future<void> Function(String message);
+
 class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
   SendInvoiceBloc(
-      this._appStore, this._openCryptoPayService, this._balanceService,
-      {required OpenCryptoPayRequest invoice})
-      : expiryCubit = ExpiryCubit(invoice.expiration),
-        gasFeeCubit = GasFeeCubit(_appStore),
+    this._appStore,
+    this._openCryptoPayService,
+    this._balanceService, {
+    required OpenCryptoPayRequest invoice,
+    ConfirmOpenCryptoPayPayment? confirmPayment,
+    ShowSendInvoiceError? showError,
+  })  : expiryCubit = ExpiryCubit(invoice.expiration),
+        _confirmPayment = confirmPayment ?? _showConfirmBottomSheet,
+        _showError = showError ?? _showErrorBottomSheet,
         super(SendInvoiceState(invoice: invoice)) {
     on<ChainChanged>(_onChainChanged);
     on<CancelInvoice>(_onCancelInvoice);
     on<SendSubmitted>(_onSubmitted);
 
+    add(ChainChanged(state.blockchain));
     _selectPreferredBlockchain();
-    // _startFeeSync();
   }
 
   @override
   Future<void> close() async {
-    await gasFeeCubit.close();
     await expiryCubit.close();
     return super.close();
   }
 
   final ExpiryCubit expiryCubit;
-  final GasFeeCubit gasFeeCubit;
 
   final AppStore _appStore;
   final OpenCryptoPayService _openCryptoPayService;
   final BalanceService _balanceService;
+  final ConfirmOpenCryptoPayPayment _confirmPayment;
+  final ShowSendInvoiceError _showError;
 
-  void _onChainChanged(ChainChanged event, Emitter<SendInvoiceState> emit) {
-    emit(state.copyWith(asset: _getAsset(event.blockchain)));
-    gasFeeCubit.blockchain = event.blockchain;
+  Future<void> _onChainChanged(
+      ChainChanged event, Emitter<SendInvoiceState> emit) async {
+    final asset = _getAsset(event.blockchain);
+    emit(state.copyWith(asset: asset, clearFee: true, isFeeTooHigh: false));
+
+    // Preview of the network fee before the payee's receiving address is
+    // known. The fee that is signed is computed again on submit and shown in
+    // the confirmation.
+    try {
+      final client = _appStore.getClient(asset.chainId);
+      final gasPrice = await _resolveGasPrice(client, event.blockchain);
+      final gasLimit = await estimateERC20TransferGas(
+        client,
+        sender: _credentials.address,
+        receiveAddress: _credentials.address.hexEip55,
+        amount: state.dEuroAmount,
+        contractAddress: asset.address,
+        chainId: asset.chainId,
+      );
+      if (state.asset.id != asset.id) return;
+      emit(state.copyWith(
+          fee:
+              OpenCryptoPayNetworkFee(gasPrice: gasPrice, gasLimit: gasLimit)));
+    } on OpenCryptoPayFeeTooHighException catch (_) {
+      if (state.asset.id != asset.id) return;
+      emit(state.copyWith(isFeeTooHigh: true));
+    } catch (e) {
+      developer.log('Error during fee estimation',
+          error: e, name: 'SendInvoiceBloc');
+    }
   }
 
   Future<void> _onCancelInvoice(
@@ -65,42 +108,68 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
 
   Future<void> _onSubmitted(
       SendSubmitted event, Emitter<SendInvoiceState> emit) async {
-    final client = _appStore.getClient(state.asset.chainId);
+    if (state.status != SendStatus.initial || state.isFeeTooHigh) return;
 
-    final ethBalance = await client
-        .getBalance(_appStore.wallet.currentAccount.primaryAddress.address);
-    if (ethBalance.getInWei < gasFeeCubit.state.gasFee) {
-      return showModalBottomSheet(
-        context: navigatorKey.currentContext!,
-        builder: (_) => ErrorBottomSheet(
-          message: S.current.error_not_enough_money(
-              state.blockchain.nativeSymbol, state.blockchain.name),
-        ),
-      );
-    }
+    final asset = state.asset;
+    final blockchain = state.blockchain;
+    final credentials = _credentials;
 
     emit(state.copyWith(status: SendStatus.inProgress));
     try {
-      final gasPrice =
-          state.invoice.methods[state.blockchain.name]!.first.gasFee;
+      final client = _appStore.getClient(asset.chainId);
+      final gasPrice = await _resolveGasPrice(client, blockchain);
 
       final uri = await _openCryptoPayService.getOpenCryptoPayAddress(
-          state.invoice, state.asset);
+          state.invoice, asset);
+      final amount = parseFixed(uri.amount, asset.decimals);
+
+      final gasLimit = await estimateERC20TransferGas(
+        client,
+        sender: credentials.address,
+        receiveAddress: uri.address,
+        amount: amount,
+        contractAddress: asset.address,
+        chainId: asset.chainId,
+      );
+      final fee =
+          OpenCryptoPayNetworkFee(gasPrice: gasPrice, gasLimit: gasLimit);
+      emit(state.copyWith(fee: fee));
+
+      final nativeBalance = await client.getBalance(credentials.address);
+      if (nativeBalance.getInWei < fee.total) {
+        emit(state.copyWith(status: SendStatus.initial));
+        await _showError(S.current
+            .error_not_enough_money(blockchain.nativeSymbol, blockchain.name));
+        return;
+      }
+
+      final confirmed = await _confirmPayment(OpenCryptoPayConfirmation(
+        receiverName: state.invoice.receiverName,
+        receiverAddress: uri.address,
+        amount: amount,
+        asset: asset,
+        fee: fee,
+      ));
+      if (!confirmed) {
+        emit(state.copyWith(status: SendStatus.initial));
+        return;
+      }
 
       final transaction = await prepareERC20Transaction(
         client,
-        currentAccount: _appStore.wallet.currentAccount.primaryAddress,
+        currentAccount: credentials,
         receiveAddress: uri.address,
-        amount: parseFixed(uri.amount, 18),
-        contractAddress: state.asset.address,
-        chainId: state.asset.chainId,
-        gasPrice: gasPrice,
+        amount: amount,
+        contractAddress: asset.address,
+        chainId: asset.chainId,
+        gasPrice: fee.gasPrice,
+        maxGas: fee.gasLimit,
       );
 
       final id = await _openCryptoPayService.commitOpenCryptoPayRequest(
           '0x$transaction',
           request: state.invoice,
-          asset: state.asset);
+          asset: asset);
       developer.log(id, name: 'SendInvoiceBloc');
       emit(state.copyWith(status: SendStatus.success));
 
@@ -111,14 +180,66 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
           pageBuilder: (_) => TransactionSentPage(
             title: S.current.transaction_sent,
             transactionId: id,
-            blockchain: state.blockchain,
+            blockchain: blockchain,
           ),
         );
       }
+    } on OpenCryptoPayFeeTooHighException catch (e) {
+      emit(state.copyWith(
+          status: SendStatus.initial, clearFee: true, isFeeTooHigh: true));
+      await _showError(e.message);
     } catch (e) {
       developer.log('Error during send!', error: e, name: 'SendInvoiceBloc');
       emit(state.copyWith(status: SendStatus.failure));
     }
+  }
+
+  CredentialsWithKnownAddress get _credentials =>
+      _appStore.wallet.currentAccount.primaryAddress;
+
+  /// The gas price to sign: the payee's minimum, bounded by the node's price.
+  Future<BigInt> _resolveGasPrice(
+      Web3Client client, Blockchain blockchain) async {
+    final method = state.invoice.methods[blockchain.name];
+    if (method == null || method.isEmpty) {
+      throw OpenCryptoPayException('No payment method for ${blockchain.name}');
+    }
+    final nodeGasPrice = await client.getGasPrice();
+    return resolveOpenCryptoPayGasPrice(
+      payeeMinGasPrice: BigInt.from(method.first.gasFee),
+      nodeGasPrice: nodeGasPrice.getInWei,
+    );
+  }
+
+  static Future<bool> _showConfirmBottomSheet(
+      OpenCryptoPayConfirmation confirmation) async {
+    final context = navigatorKey.currentContext;
+    if (context == null) return false;
+
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (context) => ConfirmBottomSheet(
+        onConfirm: () => context.pop(true),
+        title: S.current.open_crypto_pay_confirm_title,
+        message: S.current.open_crypto_pay_confirm_content(
+          confirmation.formattedAmount,
+          confirmation.receiverName,
+          confirmation.receiverAddress,
+        ),
+        fee: confirmation.fee.formattedTotal,
+        feeSymbol: confirmation.blockchain.nativeSymbol,
+      ),
+    );
+    return confirmed == true;
+  }
+
+  static Future<void> _showErrorBottomSheet(String message) async {
+    final context = navigatorKey.currentContext;
+    if (context == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => ErrorBottomSheet(message: message),
+    );
   }
 
   Future<void> _selectPreferredBlockchain() async {
