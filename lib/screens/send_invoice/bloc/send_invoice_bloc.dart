@@ -115,6 +115,8 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
     final credentials = _credentials;
 
     emit(state.copyWith(status: SendStatus.inProgress));
+    var isSigned = false;
+    final String id;
     try {
       final client = _appStore.getClient(asset.chainId);
       final gasPrice = await _resolveGasPrice(client, blockchain);
@@ -171,32 +173,40 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
         gasPrice: fee.gasPrice,
         maxGas: fee.gasLimit,
       );
+      isSigned = true;
 
-      final id = await _openCryptoPayService.commitOpenCryptoPayRequest(
+      id = await _openCryptoPayService.commitOpenCryptoPayRequest(
           '0x$transaction',
           request: state.invoice,
           asset: asset);
-      developer.log(id, name: 'SendInvoiceBloc');
-      emit(state.copyWith(status: SendStatus.success));
-
-      if (navigatorKey.currentContext != null) {
-        navigatorKey.currentContext?.pop();
-        showCupertinoSheet(
-          context: navigatorKey.currentContext!,
-          pageBuilder: (_) => TransactionSentPage(
-            title: S.current.transaction_sent,
-            transactionId: id,
-            blockchain: blockchain,
-          ),
-        );
-      }
     } on OpenCryptoPayFeeTooHighException catch (e) {
       emit(state.copyWith(
           status: SendStatus.initial, clearFee: true, isFeeTooHigh: true));
       await _showError(e.message);
+      return;
     } catch (e) {
       developer.log('Error during send!', error: e, name: 'SendInvoiceBloc');
-      emit(state.copyWith(status: SendStatus.failure));
+      // Before signing the payment can be retried; once a transaction is
+      // signed and handed over it must not be signed a second time.
+      emit(state.copyWith(
+          status: isSigned ? SendStatus.failure : SendStatus.initial));
+      await _showError(S.current.open_crypto_pay_send_failed);
+      return;
+    }
+
+    developer.log(id, name: 'SendInvoiceBloc');
+    emit(state.copyWith(status: SendStatus.success));
+
+    if (navigatorKey.currentContext != null) {
+      navigatorKey.currentContext?.pop();
+      showCupertinoSheet(
+        context: navigatorKey.currentContext!,
+        pageBuilder: (_) => TransactionSentPage(
+          title: S.current.transaction_sent,
+          transactionId: id,
+          blockchain: blockchain,
+        ),
+      );
     }
   }
 

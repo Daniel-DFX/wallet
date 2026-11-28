@@ -32,6 +32,7 @@
   "open_crypto_pay_confirm_title": "Zahlung bestätigen",
   "open_crypto_pay_fee_too_high": "Die für diese Zahlung verlangte Netzwerkgebühr ist zu hoch.",
   "open_crypto_pay_not_supported": "Dieser Anbieter unterstützt Open CryptoPay nicht: ${provider}",
+  "open_crypto_pay_send_failed": "Die Zahlung konnte nicht gesendet werden.",
   "or": "Oder",
   "pay": "Bezahlen",
   "pay_scan": "Zahlen • Scan",

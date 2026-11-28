@@ -30,6 +30,7 @@ class FakeNodeClient implements Web3Client {
   BigInt gasPrice;
   BigInt gasEstimate;
   BigInt nativeBalance;
+  bool failEstimate = false;
 
   final signedTransactions = <Transaction>[];
   final signedChainIds = <int?>[];
@@ -48,8 +49,10 @@ class FakeNodeClient implements Web3Client {
     EtherAmount? maxFeePerGas,
     Uint8List? data,
     @Deprecated('') BlockNum? atBlock,
-  }) async =>
-      gasEstimate;
+  }) async {
+    if (failEstimate) throw StateError('execution reverted');
+    return gasEstimate;
+  }
 
   @override
   Future<EtherAmount> getBalance(EthereumAddress address,
@@ -94,6 +97,7 @@ class FakeBalanceService implements BalanceService {
 /// Payment request double: hands out the payee address and records commits.
 class FakeOpenCryptoPayService implements OpenCryptoPayService {
   final committedTransactions = <String>[];
+  bool failCommit = false;
 
   @override
   Future<ERC681URI> getOpenCryptoPayAddress(
@@ -112,6 +116,7 @@ class FakeOpenCryptoPayService implements OpenCryptoPayService {
     required Asset asset,
   }) async {
     committedTransactions.add(txHex);
+    if (failCommit) throw Exception('commit rejected');
     return '0xtxid';
   }
 
@@ -321,6 +326,45 @@ void main() {
     expect(confirmations, isEmpty);
     expect(client.signedTransactions, isEmpty);
     expect(service.committedTransactions, isEmpty);
+  });
+
+  test('error before signing: error shown and Pay can be retried', () async {
+    buildBloc(_gwei);
+    await _settle();
+    client.failEstimate = true;
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(errors, [S.current.open_crypto_pay_send_failed]);
+    expect(confirmations, isEmpty);
+    expect(client.signedTransactions, isEmpty);
+    expect(bloc.state.status, SendStatus.initial);
+
+    client.failEstimate = false;
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(client.signedTransactions, hasLength(1));
+    expect(bloc.state.status, SendStatus.success);
+  });
+
+  test('error after signing: error shown and nothing is signed again',
+      () async {
+    service.failCommit = true;
+    buildBloc(_gwei);
+    await _settle();
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(errors, [S.current.open_crypto_pay_send_failed]);
+    expect(client.signedTransactions, hasLength(1));
+    expect(bloc.state.status, SendStatus.failure);
+
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(client.signedTransactions, hasLength(1));
+    expect(service.committedTransactions, hasLength(1));
   });
 
   test('declined confirmation: nothing is signed or sent', () async {
