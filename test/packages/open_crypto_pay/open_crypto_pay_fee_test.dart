@@ -56,5 +56,18 @@ void main() {
       expect(fee.total, BigInt.from(104000000000000));
       expect(fee.formattedTotal, '0.000104');
     });
+
+    test('formatted total is rounded up, never below the signed maximum', () {
+      final fee = OpenCryptoPayNetworkFee(
+          gasPrice: BigInt.from(1500000000), gasLimit: BigInt.from(52391));
+      expect(fee.total, BigInt.from(78586500000000)); // 0.0000785865
+      expect(fee.formattedTotal, '0.000079');
+    });
+
+    test('formatted total below 0.000001 is shown as an upper bound', () {
+      final fee = OpenCryptoPayNetworkFee(
+          gasPrice: BigInt.from(1000), gasLimit: BigInt.from(21000));
+      expect(fee.formattedTotal, '< 0.000001');
+    });
   });
 }

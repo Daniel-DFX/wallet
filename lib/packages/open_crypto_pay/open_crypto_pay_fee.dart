@@ -38,9 +38,14 @@ class OpenCryptoPayNetworkFee extends Equatable {
   /// The maximum fee in wei the signed transaction can cost.
   BigInt get total => gasPrice * gasLimit;
 
-  String get formattedTotal => total < BigInt.parse('1000000000000')
-      ? '< 0.000001'
-      : formatFixed(total, 18, fractionalDigits: 6);
+  /// [total] with 6 decimals, rounded up so the shown fee is never below
+  /// the maximum that is signed.
+  String get formattedTotal {
+    final step = BigInt.from(10).pow(12); // 0.000001 of the native token
+    if (total < step) return '< 0.000001';
+    final roundedUp = (total + step - BigInt.one) ~/ step * step;
+    return formatFixed(roundedUp, 18, fractionalDigits: 6);
+  }
 
   @override
   List<Object> get props => [gasPrice, gasLimit];

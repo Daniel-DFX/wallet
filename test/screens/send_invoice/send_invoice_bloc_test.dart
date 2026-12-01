@@ -311,6 +311,24 @@ void main() {
     expect(errors, isEmpty);
   });
 
+  test(
+      'fee accepted on Pay clears the too-high flag even if a later step fails',
+      () async {
+    buildBloc(_gwei * BigInt.from(3)); // 3x the node price
+    await _settle();
+    expect(bloc.state.isFeeTooHigh, isTrue);
+
+    client.gasPrice = _gwei * BigInt.two; // now within the bound
+    client.failEstimate = true;
+    bloc.add(const SendSubmitted());
+    await _settle();
+
+    expect(bloc.state.isFeeTooHigh, isFalse);
+    expect(bloc.state.status, SendStatus.initial);
+    expect(errors, [S.current.open_crypto_pay_send_failed]);
+    expect(client.signedTransactions, isEmpty);
+  });
+
   test('nothing is signed or sent before the confirmation', () async {
     int? signedAtConfirmation;
     int? committedAtConfirmation;

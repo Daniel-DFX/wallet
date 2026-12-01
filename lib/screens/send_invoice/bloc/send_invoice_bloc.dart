@@ -131,6 +131,7 @@ class SendInvoiceBloc extends Bloc<SendInvoiceEvent, SendInvoiceState> {
     try {
       final client = _appStore.getClient(asset.chainId);
       final gasPrice = await _resolveGasPrice(client, blockchain);
+      if (state.isFeeTooHigh) emit(state.copyWith(isFeeTooHigh: false));
 
       final uri = await _openCryptoPayService.getOpenCryptoPayAddress(
           state.invoice, asset);
